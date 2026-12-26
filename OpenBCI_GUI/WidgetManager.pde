@@ -97,6 +97,21 @@ void setupWidgets(PApplet _this, ArrayList<Widget> w){
     w_spectrogram.setTitle("Spectrogram");
     addWidget(w_spectrogram, w);
 
+    // Added in this fork: multitaper spectrogram, state space model and the eyes open / eyes closed experiment (SS_Engine.pde, W_StateSpace.pde)
+    ssEngine = new SSEngine();
+    eyesRun = new EyesRun();
+    w_mtSpectrogram = new W_MTSpectrogram(_this);
+    w_mtSpectrogram.setTitle("Multitaper");
+    addWidget(w_mtSpectrogram, w);
+
+    w_stateSpace = new W_StateSpace(_this);
+    w_stateSpace.setTitle("State Space");
+    addWidget(w_stateSpace, w);
+
+    w_eyesExperiment = new W_EyesExperiment(_this);
+    w_eyesExperiment.setTitle("Eyes Experiment");
+    addWidget(w_eyesExperiment, w);
+
     if(currentBoard instanceof AnalogCapableBoard){
         w_pulsesensor = new W_PulseSensor(_this);
         w_pulsesensor.setTitle("Pulse Sensor");

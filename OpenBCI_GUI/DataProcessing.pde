@@ -308,5 +308,6 @@ class DataProcessing {
         }
 
         w_networking.updateNetworkingWidgetData();
+        if (ssEngine != null) ssEngine.onNewData();   // multitaper and state space widgets (SS_Engine.pde)
     }
 }
