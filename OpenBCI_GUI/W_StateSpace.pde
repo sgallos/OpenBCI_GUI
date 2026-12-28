@@ -65,7 +65,7 @@ class W_StateSpace extends Widget {
             if (!ssMenusClosed()) return;
             if (ssEngine.calibrating) ssEngine.cancelCalibration(); else ssEngine.startCalibration(calSeconds, false);
         } });
-        calButton.setDescription("Scans the channels, records a calibration, then fits the model. Alternate about 20 s eyes open and 20 s eyes closed while it records.");
+        calButton.setDescription("Scans the channels, records a calibration, then fits the model. Start with eyes open and alternate 30 s open, 30 s closed while it records.");
         scanButton = createButton(localCP5, "ssScanButton", "Rescan channels", x + 122, y + 4, 130, 22, p5, 12, colorNotPressed, OPENBCI_DARKBLUE);
         scanButton.setBorderColor(OBJECT_BORDER_GREY);
         scanButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) ssEngine.scan(); } });
@@ -88,7 +88,7 @@ class W_StateSpace extends Widget {
         SSModel m = e.model;
         if (m == null || e.ssHist == null) {
             fill(OPENBCI_DARKBLUE); textFont(p4, 14); textAlign(CENTER, CENTER);
-            String msg = e.calibrating ? "Recording calibration.\nAlternate about 20 s eyes open\nand 20 s eyes closed."
+            String msg = e.calibrating ? "Recording calibration.\nStart with eyes open, then alternate\n30 s eyes open and 30 s eyes closed."
                        : e.fitting ? "Fitting the model..."
                        : "Start the data stream, then press Calibrate.\nIt scans the channels, records a calibration\nand fits the model. Or run the Eyes Experiment\nwidget, which calibrates with cues.";
             text(msg, x + w / 2, y + 40 + (h - 50) / 2);
@@ -251,7 +251,9 @@ class EyesRun {
         full = _full; plan.clear();
         plan.add(new Phase("Get ready. Eyes open, look at your spot.", 0, 5));
         if (full) {
-            plan.add(new Phase("Calibration, eyes open", 2, 60)); plan.add(new Phase("Calibration, eyes closed", 1, 60));
+            // calibration: open, closed, open, closed, 30 s each. Starting open gives a resting baseline first, two blocks of each state
+            // keep a slow drift from looking like an eye effect, and 30 s leaves time for alpha that builds slowly after the eyes close.
+            for (int i = 1; i <= 2; i++) { plan.add(new Phase("Calibration " + i + " of 2, eyes open", 2, 30)); plan.add(new Phase("Calibration " + i + " of 2, eyes closed", 1, 30)); }
             for (int i = 1; i <= 10; i++) { plan.add(new Phase("Round " + i + " of 10, eyes open", 2, 20)); plan.add(new Phase("Round " + i + " of 10, eyes closed", 1, 20)); }
         } else {
             for (int i = 1; i <= 2; i++) { plan.add(new Phase("Practice " + i + " of 2, eyes open", 2, 10)); plan.add(new Phase("Practice " + i + " of 2, eyes closed", 1, 10)); }
@@ -273,7 +275,7 @@ class EyesRun {
 
     float elapsed() { return (System.currentTimeMillis() - t0) / 1000.0; }
     Phase phase() { return idx >= 0 && idx < plan.size() ? plan.get(idx) : null; }
-    boolean inTest() { return full && idx >= 3; }
+    boolean inTest() { return full && idx >= 5; }
 
     void update() {
         if (!running) return;
@@ -335,7 +337,7 @@ class W_EyesExperiment extends Widget {
         subjectTF.setDescription("Who is wearing the headset. Every run is saved in a folder with this name.");
         nextButton = mk("eyesNextSubject", "Next subject", 100, "Steps through the subjects that already have a folder.");
         nextButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed() && !subjectRec.on) { subjectRec.nextSubject(); subjectTF.setText(subjectRec.subject); } } });
-        fullButton = mk("eyesFullButton", "Start full run (8 min 45 s)", 190, "Calibration (1 min open, 1 min closed), then 10 rounds of 20 s open and 20 s closed. Beeps cue every switch.");
+        fullButton = mk("eyesFullButton", "Start full run (8 min 45 s)", 190, "Calibration (30 s open, 30 s closed, twice), then 10 rounds of 20 s open and 20 s closed. Beeps cue every switch.");
         fullButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) { commitSubject(); eyesRun.start(true); } } });
         practiceButton = mk("eyesPracticeButton", "Practice (45 s)", 120, "Two short rounds to learn the beeps. Nothing is calibrated or scored.");
         practiceButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) { commitSubject(); eyesRun.start(false); } } });

@@ -237,6 +237,11 @@ class SSEngine {
                     float[] srt = pp.clone(); java.util.Arrays.sort(srt); thr[q] = Math.max(2 * BAD_UV, 3 * srt[W / 2]);
                     for (int i = 0; i < W; i++) if (pp[i] > thr[q]) skip[i] = true;
                 }
+                // cued calibration: leave out the windows that touch the first 4 s after each switch (eye movement, and alpha takes a moment to appear or fade)
+                if (cu != null) for (int i = 0; i < W; i++) {
+                    int a = Math.max(1, i * NN - 4 * f), b = Math.min(cu.length, (i + 1) * NN);
+                    for (int t = a; t < b; t++) if (cu[t] != cu[t - 1]) { skip[i] = true; break; }
+                }
                 // the person's own rhythm: strongest peak between 7.5 and 13.5 Hz, then a band 1.5 Hz either side of it
                 double[] pk = SSModel.findPeak(X, f, skip, w, 7.5, 13.5);
                 bandLo = (float) (pk[0] - 1.5); bandHi = (float) (pk[0] + 1.5);
