@@ -132,6 +132,105 @@ void SSTimeSpan(int n) { w_stateSpace.span = n == 0 ? 20 : 60; w_stateSpace.rang
 void SSCalLength(int n) { w_stateSpace.calSeconds = n == 0 ? 60 : n == 1 ? 120 : 300; }
 void SSWindowLength(int n) { ssEngine.win = n == 0 ? 2 : 1; ssEngine.status = "Window set to " + (n == 0 ? "2 s" : "1 s") + ". It applies at the next calibration."; }
 
+// ======================================= Subjects and organized saving =======================================
+
+// Every run is saved in its own folder:  <GUI data folder>/Subjects/<Subject>/<Subject>_<date>_<time>_<task>/
+//   data.csv   every sample of the run: time, sample number, the raw channels in uV, and the cue (0 none, 1 eyes closed, 2 eyes open)
+//   cues.csv   time-stamped events (the cue log)
+//   info.txt   subject, task, length, channels used, model status, result, and where the GUI's own full recording is
+// Subjects/index.csv gets one line per run, so every run of every subject is listed in one place.
+SubjectRecorder subjectRec;
+
+class SubjectRecorder {
+    String subject = "Subject1", task = "", folder = "", lastSaved = "";
+    File dir; PrintWriter data, cues; boolean on = false; long t0, rows = 0;
+
+    SubjectRecorder() {
+        try { String[] s = loadStrings(root() + "last_subject.txt"); if (s != null && s.length > 0 && clean(s[0]).length() > 0) subject = clean(s[0]); } catch (Exception e) { }
+    }
+
+    String root() { return directoryManager.getGuiDataPath() + "Subjects" + File.separator; }
+
+    String clean(String s) { return s == null ? "" : s.trim().replaceAll("\\s+", "_").replaceAll("[^A-Za-z0-9_\\-]", ""); }
+
+    void setSubject(String s) {
+        s = clean(s); if (s.length() == 0 || on) return;
+        subject = s;
+        try { new File(root()).mkdirs(); saveStrings(root() + "last_subject.txt", new String[] {subject}); } catch (Exception e) { }
+    }
+
+    String[] known() {
+        File[] fs = new File(root()).listFiles(); ArrayList<String> out = new ArrayList<String>();
+        if (fs != null) for (File f : fs) if (f.isDirectory()) out.add(f.getName());
+        java.util.Collections.sort(out); return out.toArray(new String[0]);
+    }
+
+    int runsOf(String s) { File[] fs = new File(root() + s).listFiles(); int n = 0; if (fs != null) for (File f : fs) if (f.isDirectory()) n++; return n; }
+
+    void nextSubject() {
+        String[] k = known(); if (k.length == 0 || on) return;
+        int i = java.util.Arrays.asList(k).indexOf(subject); setSubject(k[(i + 1) % k.length]);
+    }
+
+    boolean start(String _task) {
+        if (on) return false;
+        try {
+            task = _task; folder = subject + "_" + directoryManager.getFileNameDateTime() + "_" + task;
+            dir = new File(root() + subject, folder); dir.mkdirs();
+            data = new PrintWriter(new java.io.BufferedWriter(new java.io.FileWriter(new File(dir, "data.csv")), 1 << 16));
+            StringBuilder h = new StringBuilder("unix_time_s,sample_index");
+            for (int c = 0; c < nchan; c++) h.append(",ch").append(c + 1).append("_uV");
+            data.println(h.append(",cue").toString());
+            cues = new PrintWriter(new java.io.FileWriter(new File(dir, "cues.csv"))); cues.println("unix_ms,event,detail");
+            t0 = System.currentTimeMillis(); rows = 0; on = true;
+            setSubjectFile();
+            return true;
+        } catch (Exception e) { println("SubjectRecorder: could not start: " + e); close(); return false; }
+    }
+
+    void setSubjectFile() { try { saveStrings(root() + "last_subject.txt", new String[] {subject}); } catch (Exception e) { } }
+
+    // the newest n samples, straight from the board (raw, unfiltered)
+    void samples(int n, int cue) {
+        if (!on || n <= 0) return;
+        try {
+            List<double[]> d = currentBoard.getData(n); int[] ex = currentBoard.getEXGChannels(); int ts = currentBoard.getTimestampChannel(), si = currentBoard.getSampleIndexChannel();
+            StringBuilder sb = new StringBuilder();
+            for (double[] r : d) {
+                sb.setLength(0); sb.append(String.format(java.util.Locale.US, "%.4f,%d", r[ts], (int) r[si]));
+                for (int c = 0; c < ex.length; c++) sb.append(String.format(java.util.Locale.US, ",%.3f", r[ex[c]]));
+                data.println(sb.append(',').append(cue).toString()); rows++;
+            }
+        } catch (Exception e) { println("SubjectRecorder: write failed: " + e); }
+    }
+
+    void event(String ev, String detail) { if (on && cues != null) { cues.println(System.currentTimeMillis() + "," + ev + "," + detail); cues.flush(); } }
+
+    void close() { if (data != null) data.close(); if (cues != null) cues.close(); data = null; cues = null; on = false; }
+
+    void stop(String result) {
+        if (!on) return;
+        float secs = (System.currentTimeMillis() - t0) / 1000.0; String res = result == null ? "" : result.replace("\n", " | ");
+        close();
+        try {
+            String sess = settings.getSessionPath();
+            saveStrings(new File(dir, "info.txt").getAbsolutePath(), new String[] {
+                "Subject: " + subject, "Task: " + task, "Started: " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date(t0)),
+                "Length: " + nf(secs, 0, 1) + " s, " + rows + " samples at " + currentBoard.getSampleRate() + " Hz, " + nchan + " channels",
+                "Channel scan: " + ssEngine.scanText, "Model: " + ssEngine.status, "Result: " + res,
+                "Cue column in data.csv: 0 none, 1 eyes closed, 2 eyes open. Channel values are raw, in uV.",
+                "Full OpenBCI recording of the session (if the GUI was recording): " + (sess == null ? "" : sess) });
+            File ix = new File(root() + "index.csv"); boolean fresh = !ix.exists();
+            PrintWriter p = new PrintWriter(new java.io.FileWriter(ix, true));
+            if (fresh) p.println("subject,task,started,length_s,samples,folder,result");
+            p.println(subject + "," + task + "," + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date(t0)) + "," + nf(secs, 0, 1).replace(",", "") + "," + rows + "," + folder + "," + res.replace(",", ";"));
+            p.close();
+        } catch (Exception e) { println("SubjectRecorder: could not write info: " + e); }
+        lastSaved = "Subjects/" + subject + "/" + folder;
+        println("SubjectRecorder saved " + dir.getAbsolutePath());
+    }
+}
+
 // ======================================= Eyes Experiment =======================================
 
 // The run itself. Lives outside the widget so it keeps going when the widget is not on screen.
@@ -141,7 +240,6 @@ class EyesRun {
     ArrayList<Phase> plan = new ArrayList<Phase>();
     boolean running = false, full = false; int idx = -1; long t0; float total = 0;
     String message = "Start the data stream, then start a run.", result = "";
-    PrintWriter log; String logPath = "";
     // scoring, test rounds only
     int lastTick = 0, nTot = 0, nRight = 0, nSwitch = 0, nCaught = 0; float sumDelay = 0; boolean waiting = false; long switchMs;
     double sumC = 0, sumO = 0; int nC = 0, nO = 0;
@@ -160,17 +258,14 @@ class EyesRun {
         }
         total = 0; for (Phase p : plan) { p.start = total; total += p.dur; }
         nTot = 0; nRight = 0; nSwitch = 0; nCaught = 0; sumDelay = 0; waiting = false; sumC = 0; sumO = 0; nC = 0; nO = 0; result = "";
-        try {
-            String dir = settings.getSessionPath(); if (dir == null || dir.equals("")) dir = directoryManager.getRecordingsPath();
-            File f = new File(dir, "EyesExperiment_" + directoryManager.getFileNameDateTime() + ".csv"); f.getParentFile().mkdirs();
-            log = new PrintWriter(new java.io.FileWriter(f)); logPath = f.getAbsolutePath();
-            log.println("unix_ms,event,detail");
-        } catch (Exception e) { log = null; logPath = ""; println("EyesRun: could not open the cue log: " + e); }
+        if (subjectRec.on) { message = "Stop the free recording first."; return; }
+        if (!subjectRec.start(full ? "eyes" : "eyes_practice")) { message = "Could not create the subject folder."; return; }
         idx = -1; t0 = System.currentTimeMillis(); running = true; lastTick = ssEngine.ticks; message = "";
         event("START", full ? "full run" : "practice"); marker(M_START);
     }
 
-    void event(String ev, String detail) { if (log != null) { log.println(System.currentTimeMillis() + "," + ev + "," + detail); log.flush(); } println("EyesRun " + ev + " " + detail); }
+    void event(String ev, String detail) { subjectRec.event(ev, detail); if (!ev.equals("TICK")) println("EyesRun " + ev + " " + detail); }
+    int cueNow() { Phase p = phase(); return running && p != null ? p.kind : 0; }
 
     void marker(int v) {
         if (currentBoard instanceof BoardBrainFlow && ((DataSource) currentBoard).getMarkerChannel() != -1) ((Board) currentBoard).insertMarker(v);
@@ -216,31 +311,48 @@ class EyesRun {
                    + ", followed " + nCaught + " of " + nSwitch + " switches" + (nCaught > 0 ? ", average delay " + nf(sumDelay / nCaught, 0, 1) + " s." : ".");
         } else result = "Practice finished.";
         event("END", result.replace("\n", " | ").replace(",", ";"));
-        if (log != null) { log.close(); log = null; }
-        message = "Finished." + (logPath.equals("") ? "" : "\nCue log saved in the session folder:\n" + new File(logPath).getName());
+        subjectRec.stop(result);
+        message = "Finished. Saved in\n" + subjectRec.lastSaved;
     }
 
     void stop(String why) {
         if (!running) return;
         running = false; ssEngine.cue = false; idx = -1; ssEngine.cancelCalibration();
-        event("STOP", why); if (log != null) { log.close(); log = null; }
-        message = why;
+        event("STOP", why); subjectRec.stop("Stopped early: " + why);
+        message = why + "\nSaved in " + subjectRec.lastSaved;
     }
 }
 
 class W_EyesExperiment extends Widget {
-    ControlP5 localCP5; Button fullButton, practiceButton, stopButton;
+    ControlP5 localCP5; Button fullButton, practiceButton, stopButton, recButton, nextButton; Textfield subjectTF;
 
     W_EyesExperiment(PApplet _parent) {
         super(_parent);
         localCP5 = new ControlP5(ourApplet); localCP5.setGraphics(ourApplet, 0, 0); localCP5.setAutoDraw(false);
+        subjectTF = localCP5.addTextfield("eyesSubjectTF").setPosition(x + 62, y + 6).setCaptionLabel("").setSize(130, 22).setFont(f2).setFocus(false)
+            .setColor(color(26, 26, 26)).setColorBackground(color(255, 255, 255)).setColorValueLabel(OPENBCI_DARKBLUE).setColorForeground(OBJECT_BORDER_GREY)
+            .setColorActive(isSelected_color).setColorCursor(color(26, 26, 26)).setText(subjectRec.subject).align(5, 10, 20, 40).setAutoClear(false);
+        subjectTF.setDescription("Who is wearing the headset. Every run is saved in a folder with this name.");
+        nextButton = mk("eyesNextSubject", "Next subject", 100, "Steps through the subjects that already have a folder.");
+        nextButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed() && !subjectRec.on) { subjectRec.nextSubject(); subjectTF.setText(subjectRec.subject); } } });
         fullButton = mk("eyesFullButton", "Start full run (8 min 45 s)", 190, "Calibration (1 min open, 1 min closed), then 10 rounds of 20 s open and 20 s closed. Beeps cue every switch.");
-        fullButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) eyesRun.start(true); } });
+        fullButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) { commitSubject(); eyesRun.start(true); } } });
         practiceButton = mk("eyesPracticeButton", "Practice (45 s)", 120, "Two short rounds to learn the beeps. Nothing is calibrated or scored.");
-        practiceButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) eyesRun.start(false); } });
-        stopButton = mk("eyesStopButton", "Stop", 70, "Stops the run.");
-        stopButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) eyesRun.stop("Stopped."); } });
+        practiceButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) { commitSubject(); eyesRun.start(false); } } });
+        stopButton = mk("eyesStopButton", "Stop", 70, "Stops the run or the free recording. What was recorded so far is kept.");
+        stopButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) {
+            if (!ssMenusClosed()) return;
+            if (eyesRun.running) eyesRun.stop("Stopped."); else if (subjectRec.on) { subjectRec.stop("Free recording"); eyesRun.message = "Free recording saved in\n" + subjectRec.lastSaved; }
+        } });
+        recButton = mk("eyesRecButton", "Free recording", 120, "Records this subject with no cues, until you press Stop. Saved in the subject's folder like a run.");
+        recButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) {
+            if (!ssMenusClosed() || eyesRun.running || subjectRec.on) return;
+            if (!currentBoard.isStreaming()) { eyesRun.message = "Start the data stream first."; return; }
+            commitSubject(); if (subjectRec.start("free")) eyesRun.message = "Free recording running. Press Stop to save it.";
+        } });
     }
+
+    void commitSubject() { if (!subjectRec.on) { subjectRec.setSubject(subjectTF.getText()); subjectTF.setText(subjectRec.subject); } }
 
     Button mk(String id, String label, int bw, String help) {
         Button b = createButton(localCP5, id, label, x, y, bw, 24, p5, 12, colorNotPressed, OPENBCI_DARKBLUE);
@@ -251,9 +363,15 @@ class W_EyesExperiment extends Widget {
         super.draw();
         EyesRun r = eyesRun; SSEngine e = ssEngine;
         pushStyle();
-        int px = x + 8, py = y + 36, pw = w - 16, ph = max(60, h - 36 - 112);
+        textfieldUpdateHelper.checkTextfield(subjectTF);
+        if (subjectRec.on) { if (!subjectTF.getText().equals(subjectRec.subject)) subjectTF.setText(subjectRec.subject); }
+        else if (!subjectTF.isFocus() && !subjectTF.getText().equals(subjectRec.subject)) commitSubject();
+        fill(OPENBCI_DARKBLUE); textFont(p5, 12); textAlign(LEFT, CENTER); text("Subject", x + 8, y + 17);
+        String[] kn = subjectRec.known(); boolean isNew = java.util.Arrays.asList(kn).indexOf(subjectRec.subject) < 0;
+        text((subjectRec.on ? "RECORDING  " + nf((System.currentTimeMillis() - subjectRec.t0) / 1000.0, 0, 0) + " s   " : "") + (isNew ? "new subject" : subjectRec.runsOf(subjectRec.subject) + " saved run" + (subjectRec.runsOf(subjectRec.subject) == 1 ? "" : "s")) + ", " + kn.length + " subject" + (kn.length == 1 ? "" : "s") + " on file", x + 310, y + 17);
+        int px = x + 8, py = y + 64, pw = w - 16, ph = max(60, h - 64 - 112);
         EyesRun.Phase p = r.phase();
-        color bg = color(235); color fg = OPENBCI_DARKBLUE; String big = "Ready", sub = r.message; String count = "";
+        color bg = color(235); color fg = OPENBCI_DARKBLUE; String big = subjectRec.on && !r.running ? "Recording " + subjectRec.subject : "Ready: " + subjectRec.subject, sub = r.message; String count = "";
         if (r.running && p != null) {
             float left = p.start + p.dur - r.elapsed();
             if (p.kind == 1) { bg = color(31, 47, 74); fg = WHITE; big = "Eyes closed"; }
@@ -276,13 +394,14 @@ class W_EyesExperiment extends Widget {
         text("Three beeps: finished.   Markers in the recording: 1 closed, 2 open, 3 start, 4 end.", px, ty + 32);
         if (!r.result.equals("")) text(r.result, px, ty + 50);
         popStyle();
-        fullButton.setLock(r.running); practiceButton.setLock(r.running);
+        boolean busy = r.running || subjectRec.on; fullButton.setLock(busy); practiceButton.setLock(busy); recButton.setLock(busy); nextButton.setLock(busy); subjectTF.setLock(busy);
         localCP5.draw();
     }
 
     public void screenResized() {
         super.screenResized();
         localCP5.setGraphics(ourApplet, 0, 0);
-        fullButton.setPosition(x + 8, y + 6); practiceButton.setPosition(x + 204, y + 6); stopButton.setPosition(x + 330, y + 6);
+        subjectTF.setPosition(x + 62, y + 6); nextButton.setPosition(x + 200, y + 5);
+        fullButton.setPosition(x + 8, y + 34); practiceButton.setPosition(x + 204, y + 34); recButton.setPosition(x + 330, y + 34); stopButton.setPosition(x + 456, y + 34);
     }
 }

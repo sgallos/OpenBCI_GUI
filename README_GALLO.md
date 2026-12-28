@@ -47,3 +47,15 @@ The OpenBCI GUI itself is by OpenBCI and its contributors (MIT license).
 - **Multitaper.** 10 updates per second (was 4), a 20-s view by default with 60 s as an option, and a 1-s window option that reacts twice as fast at 3 Hz resolution. One update of all 8 channels takes about 1 ms.
 - **State space model, own peak.** Calibration first finds the person's own peak between 7.5 and 13.5 Hz and fits the model in a band 1.5 Hz either side of it. The unsupervised fit sorts windows by band power relative to the neighbouring frequencies, so a window that is loud everywhere is not mistaken for the rhythm. `SSModel.ratioInit = false` restores the V6 MATLAB rule, which `tests_ss/TestSS.java` uses.
 - Checked offline on the 25 December recordings (7 files, replayed through `SSModel.java` the way the engine calls it). Not yet looked at on screen in the GUI.
+
+## Subjects and organized saving, 28 December 2026
+
+The Eyes Experiment widget has a Subject box. Type a name, or press "Next subject" to step through the subjects already on file. Every full run, practice run and free recording is saved in its own folder:
+
+`Documents/OpenBCI_GUI/Subjects/<Subject>/<Subject>_<date>_<time>_<task>/`
+
+- `data.csv`: every sample of the run (time, sample number, raw channels in uV, cue: 0 none, 1 eyes closed, 2 eyes open)
+- `cues.csv`: time-stamped events
+- `info.txt`: subject, task, length, channels used, model status, result
+
+`Subjects/index.csv` lists every run of every subject, one line each. "Free recording" records with no cues until Stop is pressed. Built and compiled, not yet tried on screen.

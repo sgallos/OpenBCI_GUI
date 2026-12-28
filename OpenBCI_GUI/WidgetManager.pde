@@ -99,6 +99,7 @@ void setupWidgets(PApplet _this, ArrayList<Widget> w){
 
     // Added in this fork: multitaper spectrogram, state space model and the eyes open / eyes closed experiment (SS_Engine.pde, W_StateSpace.pde)
     ssEngine = new SSEngine();
+    subjectRec = new SubjectRecorder();
     eyesRun = new EyesRun();
     w_mtSpectrogram = new W_MTSpectrogram(_this);
     w_mtSpectrogram.setTitle("Multitaper");

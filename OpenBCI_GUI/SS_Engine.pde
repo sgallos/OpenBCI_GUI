@@ -114,6 +114,7 @@ class SSEngine {
         int n = countNew();
         if (n <= 0) return;
         seen += n;
+        if (subjectRec != null && subjectRec.on) subjectRec.samples(n, eyesRun != null ? eyesRun.cueNow() : 0);
         if (calibrating) {
             for (int i = n - 1; i >= 0 && calN < calLen; i--) {
                 for (int q = 0; q < used.length; q++) cal[q][calN] = dataProcessingFilteredBuffer[used[q]][bufLen - 1 - i];
