@@ -4,6 +4,7 @@ public class TestSS {
     static double[] rd(String p) throws IOException { byte[] b = Files.readAllBytes(Paths.get(p)); double[] d = new double[b.length / 8]; ByteBuffer.wrap(b).order(ByteOrder.BIG_ENDIAN).asDoubleBuffer().get(d); return d; }
     static float[][] cols(double[] v, int rows, int[] ch) { float[][] x = new float[ch.length][rows]; for (int c = 0; c < ch.length; c++) for (int i = 0; i < rows; i++) x[c][i] = (float) v[ch[c] * rows + i]; return x; }
     public static void main(String[] a) throws IOException {
+        SSModel.ratioInit = false;   // the MATLAB reference uses the V6 sorting rule
         String d = a[0] + "/"; int fs = 250, Tc = 60000, T = 40000;
         double[] xc = rd(d + "xc.bin"), x = rd(d + "x.bin"), H = rd(d + "H.bin"), cu = rd(d + "cue.bin"), tp = rd(d + "dpss500.bin");
         boolean[] cue = new boolean[Tc]; for (int i = 0; i < Tc; i++) cue[i] = cu[i] > .5;

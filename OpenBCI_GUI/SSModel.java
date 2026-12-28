@@ -18,7 +18,8 @@ public class SSModel {
         public final double[][] tp;      // [K][N]
         final double[][] cosT, sinT;     // [nF][N]
 
-        public MT(int fs, double win, double fLo, double fHi) {
+        public MT(int fs, double win, double fLo, double fHi) { this(fs, win, fLo, fHi, 2.0); }
+        public MT(int fs, double win, double fLo, double fHi, double TW) {
             this.fs = fs; this.win = win; N = (int) Math.round(win * fs);
             int n = (int) Math.floor((fHi - fLo) * win + 1e-9) + 1;
             f = new double[n]; cosT = new double[n][N]; sinT = new double[n][N];
@@ -27,7 +28,7 @@ public class SSModel {
                 long b = Math.round(f[j] * win);
                 for (int i = 0; i < N; i++) { double a = 2 * Math.PI * b * i / N; cosT[j][i] = Math.cos(a); sinT[j][i] = Math.sin(a); }
             }
-            tp = dpss(N, 2.0, K);
+            tp = dpss(N, TW, K);
         }
 
         // x: [channel][N] newest window. Yr, Yi: [nF][channel][K]
@@ -61,6 +62,8 @@ public class SSModel {
     public double[] f;
     public boolean[] band;
     public double[][] A = {{.95, .05}, {.05, .95}};
+    // unsupervised fit: sort calibration windows by band power relative to the neighbouring frequencies (true), or by band power alone (false, the V6 MATLAB rule)
+    public static boolean ratioInit = true;
     public MT mt;
     double[][][][] Lr, Li;   // [state][freq][M][M] lower Cholesky factor of Q
     double[][] ld;           // [state][freq]
@@ -112,7 +115,14 @@ public class SSModel {
                 java.util.Arrays.sort(col); double med = W % 2 == 1 ? col[W / 2] : .5 * (col[W / 2 - 1] + col[W / 2]);
                 for (int w = 0; w < W; w++) a[w] += pw[w][j] / med;
             }
-            double th = 0; for (int w = 0; w < W; w++) { a[w] = Math.log(a[w] / nb); th += a[w]; } th /= W;
+            // neighbouring frequencies on both sides of the band, so a window that is loud everywhere does not count as the rhythm
+            double[] fl = new double[W]; int nfl = 0;
+            if (ratioInit) for (int j = 0; j < nF; j++) if (!m.band[j] && ((m.f[j] >= 4 && m.f[j] <= bandLo - 1) || (m.f[j] >= bandHi + 1 && m.f[j] <= 20))) {
+                nfl++; double[] col = new double[W]; for (int w = 0; w < W; w++) col[w] = pw[w][j];
+                java.util.Arrays.sort(col); double med = W % 2 == 1 ? col[W / 2] : .5 * (col[W / 2 - 1] + col[W / 2]);
+                for (int w = 0; w < W; w++) fl[w] += pw[w][j] / med;
+            }
+            double th = 0; for (int w = 0; w < W; w++) { a[w] = Math.log(a[w] / nb) - (nfl > 0 ? Math.log(fl[w] / nfl) : 0); th += a[w]; } th /= W;
             for (int it = 0; it < 20; it++) {
                 double s1 = 0, s0 = 0; int n1 = 0, n0 = 0;
                 for (int w = 0; w < W; w++) if (a[w] > th) { s1 += a[w]; n1++; } else { s0 += a[w]; n0++; }
@@ -173,6 +183,23 @@ public class SSModel {
         ciTable();
         m.reset();
         return m;
+    }
+
+    // the person's own rhythm: frequency in [lo, hi] where the typical (median over windows) power stands highest above a straight line
+    // fitted to the spectrum on both sides (3 to 6.5 Hz and 15 to 30 Hz, log power against log frequency). Returns {peak Hz, height in dB}.
+    public static double[] findPeak(float[][] X, int fs, boolean[] skip, double win, double lo, double hi) {
+        MT mt = new MT(fs, win, 3, 30); int N = mt.N, nF = mt.f.length, M = X.length, W0 = X[0].length / N;
+        java.util.ArrayList<double[]> rows = new java.util.ArrayList<double[]>(); float[][] xw = new float[M][N]; double[][][] a = new double[nF][M][3], b = new double[nF][M][3];
+        for (int w = 0; w < W0; w++) { if (skip != null && w < skip.length && skip[w]) continue;
+            for (int c = 0; c < M; c++) System.arraycopy(X[c], w * N, xw[c], 0, N); mt.coeffs(xw, a, b); double[] r = new double[nF];
+            for (int j = 0; j < nF; j++) for (int c = 0; c < M; c++) for (int k = 0; k < 3; k++) r[j] += sq(a[j][c][k]) + sq(b[j][c][k]); rows.add(r); }
+        int W = rows.size(); double[] p = new double[nF]; double[] col = new double[W];
+        for (int j = 0; j < nF; j++) { for (int w = 0; w < W; w++) col[w] = rows.get(w)[j]; java.util.Arrays.sort(col); p[j] = 10 * Math.log10(col[W / 2]); }
+        double sx = 0, sy = 0, sxx = 0, sxy = 0; int n = 0;
+        for (int j = 0; j < nF; j++) if ((mt.f[j] >= 3 && mt.f[j] <= 6.5) || (mt.f[j] >= 15 && mt.f[j] <= 30)) { double x = Math.log10(mt.f[j]); sx += x; sy += p[j]; sxx += x * x; sxy += x * p[j]; n++; }
+        double sl = (n * sxy - sx * sy) / (n * sxx - sx * sx), ic = (sy - sl * sx) / n, best = -1e9, pk = Double.NaN;
+        for (int j = 0; j < nF; j++) if (mt.f[j] >= lo - 1e-9 && mt.f[j] <= hi + 1e-9) { double r = p[j] - ic - sl * Math.log10(mt.f[j]); if (r > best) { best = r; pk = mt.f[j]; } }
+        return new double[] {pk, best};
     }
 
     public void reset() {

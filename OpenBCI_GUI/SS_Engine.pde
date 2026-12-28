@@ -8,8 +8,8 @@
 //      W_EyesExperiment (Eyes Experiment)
 //
 //    Runs once per frame from DataProcessing.process(), whether or not a widget is open.
-//    Every quarter second it takes the newest 2-s window of the GUI's filtered data and computes
-//    a multitaper spectrum for every channel and, once calibrated, one step of the model.
+//    Ten times a second it computes a multitaper spectrum of the newest window of the GUI's filtered data for every channel
+//    (the Multitaper picture). Every quarter second, once calibrated, it runs one step of the model.
 //
 //    Sebastian Gallo, December 2026
 //
@@ -34,7 +34,12 @@ class SSEngine {
     SSModel.MT mt;
     double[][][] Yr, Yi;
     double[][] mtP;                       // [freq][channel]
+    // multitaper picture: its own window length and 10 updates per second, apart from the model's quarter-second clock
+    final int DHIST = 600;                // columns kept: 60 s at 10 per second
+    SSModel.MT mtD; double dWin = 2, dAcc = 0; int dTicks = 0;
+    double[][][] dYr, dYi; double[][] dP;
     float[][][] mtHist;                   // [channel][column][freq], dB
+    double mtMs = 0;                      // running average time of one multitaper update, ms
 
     // channel scan
     boolean[] good;
@@ -68,11 +73,25 @@ class SSEngine {
         mt = new SSModel.MT(fs, 2, 1, 45);
         int nF = mt.f.length;
         Yr = new double[nF][nch][3]; Yi = new double[nF][nch][3]; mtP = new double[nF][nch];
-        mtHist = new float[nch][HIST][nF];
-        for (float[][] a : mtHist) for (float[] b : a) java.util.Arrays.fill(b, Float.NaN);
+        if (mtD == null) configureDisplay(dWin);
         pOnHist = new float[HIST]; onHist = new boolean[HIST]; badHist = new boolean[HIST];
         java.util.Arrays.fill(pOnHist, Float.NaN);
         ssHist = null; model = null; status = "Not calibrated.";
+    }
+
+    void configureDisplay(double w) {
+        dWin = w; SSModel.MT d = new SSModel.MT(fs, w, 1, 45, w >= 2 ? 2.0 : 1.5);    // 2 s: 2 Hz resolution. 1 s: 3 Hz, reacts twice as fast
+        int nF = d.f.length; dYr = new double[nF][nch][3]; dYi = new double[nF][nch][3]; dP = new double[nF][nch];
+        float[][][] h = new float[nch][DHIST][nF]; for (float[][] a : h) for (float[] b : a) java.util.Arrays.fill(b, Float.NaN);
+        mtHist = h; dTicks = 0; mtD = d;
+    }
+
+    void dtick(int back) {
+        long t0 = System.nanoTime(); int col = dTicks % DHIST, nF = mtD.f.length;
+        int[] all = new int[nch]; for (int c = 0; c < nch; c++) all[c] = c;
+        mtD.coeffs(window(all, mtD.N, back), dYr, dYi); mtD.power(dYr, dYi, dP);
+        for (int c = 0; c < nch; c++) for (int j = 0; j < nF; j++) mtHist[c][col][j] = (float) (10 * Math.log10(Math.max(dP[j][c], 1e-12)));
+        dTicks++; mtMs = .95 * mtMs + .05 * (System.nanoTime() - t0) / 1e6;
     }
 
     // number of samples that arrived since the last frame, from the timestamp and sample index of the newest rows
@@ -102,6 +121,8 @@ class SSEngine {
             }
             if (calN >= calLen) finishCalibration();
         }
+        dAcc += n; double ds = fs / 10.0;
+        while (dAcc >= ds) { dAcc -= ds; if (seen >= 2 * fs) dtick((int) Math.floor(dAcc)); }
         acc += n;
         while (acc >= step) { acc -= step; if (seen >= 2 * fs) tick((int) Math.floor(acc)); }
         if (eyesRun != null) eyesRun.update();
@@ -118,7 +139,6 @@ class SSEngine {
         int[] all = new int[nch]; for (int c = 0; c < nch; c++) all[c] = c;
         float[][] x = window(all, mt.N, back);
         mt.coeffs(x, Yr, Yi); mt.power(Yr, Yi, mtP);
-        for (int c = 0; c < nch; c++) for (int j = 0; j < nF; j++) mtHist[c][col][j] = (float) (10 * Math.log10(Math.max(mtP[j][c], 1e-12)));
         pOnHist[col] = Float.NaN; onHist[col] = false; badHist[col] = false;
         SSModel m = model;
         if (m != null && !fitting) {
@@ -216,13 +236,18 @@ class SSEngine {
                     float[] srt = pp.clone(); java.util.Arrays.sort(srt); thr[q] = Math.max(2 * BAD_UV, 3 * srt[W / 2]);
                     for (int i = 0; i < W; i++) if (pp[i] > thr[q]) skip[i] = true;
                 }
+                // the person's own rhythm: strongest peak between 7.5 and 13.5 Hz, then a band 1.5 Hz either side of it
+                double[] pk = SSModel.findPeak(X, f, skip, w, 7.5, 13.5);
+                bandLo = (float) (pk[0] - 1.5); bandHi = (float) (pk[0] + 1.5);
                 SSModel m = SSModel.fit(X, f, bandLo, bandHi, skip, w, cu);
                 double[] pw = new double[m.nF]; int d = 0; double best = -1;
                 for (int q = 0; q < us.length; q++) { double s = 0; for (int j = 0; j < m.nF; j++) if (m.band[j]) s += (sq(m.ur[j][q]) + sq(m.ui[j][q])) * m.ev[j]; if (s > best) { best = s; d = q; } }
                 for (int j = 0; j < m.nF; j++) pw[j] = m.band[j] ? (sq(m.ur[j][d]) + sq(m.ui[j][d])) * m.ev[j] : 0;
                 float[][] h = new float[HIST][m.nF]; for (float[] r : h) java.util.Arrays.fill(r, Float.NaN);
                 dsp = d; peakW = pw; ssHist = h; ppThr = thr; model = m;
-                status = "Model running on " + us.length + " channel" + (us.length == 1 ? "" : "s") + ", showing channel " + (us[d] + 1) + ". High state in " + Math.round(100 * m.calOnFraction) + "% of calibration.";
+                status = "Model running on " + us.length + " ch, showing ch " + (us[d] + 1) + ". Own peak " + nf((float) pk[0], 0, 1) + " Hz. High state in " + Math.round(100 * m.calOnFraction) + "% of calibration."
+                       + (m.calOnFraction < .05 || pk[1] < 1 ? "  WEAK: little rhythm found, recalibrate with longer eyes-closed stretches." : "");
+                println("SSEngine fit: " + status);
             } catch (Exception e) {
                 status = "Fit failed: " + e.getMessage(); println("SSEngine fit failed: " + e);
             }
@@ -244,19 +269,36 @@ color ssColor(float t) {
     return color(lerp(s[i][0], s[i + 1][0], fr), lerp(s[i][1], s[i + 1][1], fr), lerp(s[i][2], s[i + 1][2], fr));
 }
 
-// draws a scrolling time by frequency picture. hist: [column][freq] in dB, newest column = (ticks-1) % cols
-void ssDrawSpectrogram(PImage img, float[][] hist, double[] f, float fMax, int ticks, float[] range, int px, int py, int pw, int ph, String title) {
+// draws a scrolling time by frequency picture. hist: [column][freq] in dB, newest column = (ticks-1) % hist.length.
+// show: how many of the newest columns to draw, covering span seconds.
+// Colour range: 5th to 99th percentile of the quiet columns only. A column counts as a noise burst when its middle value sits more than
+// 6 dB above the usual column, and is left out, so a burst of very high power no longer squashes everything else. The range also moves
+// only a little each frame, so it cannot jump.
+void ssDrawSpectrogram(PImage img, float[][] hist, double[] f, float fMax, int ticks, float[] range, int show, float span, int px, int py, int pw, int ph, String title) {
     int cols = hist.length, nF = 0; while (nF < f.length && f[nF] <= fMax + 1e-6) nF++;
-    float lo = Float.MAX_VALUE, hi = -Float.MAX_VALUE; float[] vals = new float[cols * nF]; int n = 0;
-    for (int c = 0; c < cols; c++) for (int j = 0; j < nF; j++) if (!Float.isNaN(hist[c][j])) vals[n++] = hist[c][j];
-    if (n > 20) { float[] v = java.util.Arrays.copyOf(vals, n); java.util.Arrays.sort(v); lo = v[(int) (.05 * n)]; hi = v[(int) (.99 * n)]; if (hi - lo < 6) hi = lo + 6; range[0] = lo; range[1] = hi; }
-    lo = range[0]; hi = range[1];
+    show = min(show, min(cols, img.width));
+    float[] cm = new float[show], tmp = new float[nF]; int nc = 0;
+    for (int c = 0; c < show; c++) {
+        int k = ticks - show + c; cm[c] = Float.NaN; if (k < 0) continue;
+        float[] h = hist[k % cols]; if (Float.isNaN(h[0])) continue;
+        System.arraycopy(h, 0, tmp, 0, nF); java.util.Arrays.sort(tmp); cm[c] = tmp[nF / 2]; nc++;
+    }
+    if (nc > 8) {
+        float[] s = new float[nc]; int i = 0; for (float v : cm) if (!Float.isNaN(v)) s[i++] = v;
+        java.util.Arrays.sort(s); float usual = s[nc / 2];
+        float[] vals = new float[nc * nF]; int n = 0;
+        for (int c = 0; c < show; c++) if (!Float.isNaN(cm[c]) && cm[c] <= usual + 6) { float[] h = hist[(ticks - show + c) % cols]; for (int j = 0; j < nF; j++) vals[n++] = h[j]; }
+        float[] v = java.util.Arrays.copyOf(vals, n); java.util.Arrays.sort(v);
+        float lo = v[(int) (.05 * n)], hi = v[(int) (.99 * n)]; if (hi - lo < 10) hi = lo + 10;
+        if (range[2] == 0) { range[0] = lo; range[1] = hi; range[2] = 1; } else { range[0] += .03 * (lo - range[0]); range[1] += .03 * (hi - range[1]); }
+    }
+    float lo = range[0], hi = range[1];
     img.loadPixels();
-    for (int c = 0; c < cols; c++) {
-        int src = ((ticks - cols + c) % cols + cols) % cols;
+    for (int c = 0; c < show; c++) {
+        int k = ticks - show + c; float[] h = k < 0 ? null : hist[k % cols];
         for (int j = 0; j < nF; j++) {
             int row = (int) ((nF - 1 - j) * (float) img.height / nF), row2 = (int) ((nF - j) * (float) img.height / nF);
-            color col = (ticks - cols + c < 0) ? color(40) : ssColor((hist[src][j] - lo) / (hi - lo));
+            color col = h == null ? color(40) : ssColor((h[j] - lo) / (hi - lo));
             for (int r = row; r < row2; r++) img.pixels[r * img.width + c] = col;
         }
     }
@@ -264,14 +306,14 @@ void ssDrawSpectrogram(PImage img, float[][] hist, double[] f, float fMax, int t
     pushStyle();
     int ax = px + 46, ay = py + 22, aw = pw - 46 - 64, ah = ph - 22 - 34;
     if (aw > 20 && ah > 20) {
-        image(img, ax, ay, aw, ah);
+        image(img, ax, ay, aw, ah, 0, 0, show, img.height);
         noFill(); stroke(OPENBCI_DARKBLUE); rect(ax, ay, aw, ah);
         fill(OPENBCI_DARKBLUE); textFont(p5, 12); textAlign(LEFT, BOTTOM); text(title, ax, ay - 4);
         textAlign(RIGHT, CENTER);
-        float f0 = (float) f[0];
-        for (int hz = 5; hz <= fMax; hz += 5) { float yy = ay + ah - (hz - f0 + .25) / (fMax - f0 + .5) * ah; line(ax - 3, yy, ax, yy); text(hz, ax - 6, yy); }
+        float f0 = (float) f[0], df = (float) (f[1] - f[0]);
+        for (int hz = 5; hz <= fMax; hz += 5) { float yy = ay + ah - (hz - f0 + df / 2) / (fMax - f0 + df) * ah; line(ax - 3, yy, ax, yy); text(hz, ax - 6, yy); }
         textAlign(CENTER, TOP);
-        for (int sdx = 0; sdx <= 60; sdx += 15) { float xx = ax + aw - sdx / 60.0 * aw; line(xx, ay + ah, xx, ay + ah + 3); text(sdx == 0 ? "now" : "-" + sdx + " s", xx, ay + ah + 5); }
+        for (int q = 0; q <= 4; q++) { float xx = ax + aw - q / 4.0 * aw; line(xx, ay + ah, xx, ay + ah + 3); text(q == 0 ? "now" : "-" + round(q * span / 4) + " s", xx, ay + ah + 5); }
         textAlign(CENTER, CENTER); pushMatrix(); translate(px + 10, ay + ah / 2); rotate(-HALF_PI); text("Frequency (Hz)", 0, 0); popMatrix();
         int bx = ax + aw + 12; noStroke();
         for (int i = 0; i < ah; i++) { fill(ssColor(1 - i / (float) ah)); rect(bx, ay + i, 12, 1); }

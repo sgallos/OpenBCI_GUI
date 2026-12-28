@@ -4,7 +4,7 @@ This fork of the OpenBCI GUI (from tag v6.0.0-beta.1) adds three widgets to the 
 
 | Widget | What it shows |
 |---|---|
-| Multitaper | Scrolling multitaper spectrogram of one channel (2-s windows, 3 tapers, 4 updates per second). |
+| Multitaper | Scrolling multitaper spectrogram of one channel (2-s or 1-s windows, 3 tapers, 10 updates per second, 20-s or 60-s view). |
 | State Space | The calibrated real-time state space multitaper model: its spectrogram, the probability that the band is in its high state, and a 95% band on the estimate. |
 | Eyes Experiment | A cued eyes open / eyes closed run: beeps, markers in the recording, a cued calibration, then 10 test rounds and a score. |
 
@@ -40,3 +40,10 @@ P(on) within 3e-7, power within 2e-7 and band limits within 1.2e-5 (relative).
 The model is Sebastian Gallo's. The shared discrete state follows Garwood et al. 2021 (PLOS Comput Biol 17:e1009280).
 The code in this fork was written with the help of Claude (Anthropic) under Sebastian's direction, and checked against his MATLAB reference.
 The OpenBCI GUI itself is by OpenBCI and its contributors (MIT license).
+
+## Changes, 28 December 2026
+
+- **Colour scale.** The spectrogram colours are set from the quiet columns only. A column whose middle value sits more than 6 dB above the usual column is treated as a noise burst and left out, and the range moves a little each frame, so a burst of very high power no longer squashes the picture.
+- **Multitaper.** 10 updates per second (was 4), a 20-s view by default with 60 s as an option, and a 1-s window option that reacts twice as fast at 3 Hz resolution. One update of all 8 channels takes about 1 ms.
+- **State space model, own peak.** Calibration first finds the person's own peak between 7.5 and 13.5 Hz and fits the model in a band 1.5 Hz either side of it. The unsupervised fit sorts windows by band power relative to the neighbouring frequencies, so a window that is loud everywhere is not mistaken for the rhythm. `SSModel.ratioInit = false` restores the V6 MATLAB rule, which `tests_ss/TestSS.java` uses.
+- Checked offline on the 25 December recordings (7 files, replayed through `SSModel.java` the way the engine calls it). Not yet looked at on screen in the GUI.

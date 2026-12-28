@@ -3,7 +3,7 @@
 //    W_StateSpace.pde
 //
 //    Three widgets added in this fork. The numbers come from SS_Engine.pde and SSModel.java.
-//      Multitaper Spectrogram    plain multitaper (2-s windows, 3 tapers, 4 updates per second), one channel
+//      Multitaper Spectrogram    plain multitaper (2-s or 1-s windows, 3 tapers, 10 updates per second), one channel
 //      State Space Spectrogram   the calibrated state space multitaper model, with channel scan and P(on)
 //      Eyes Experiment           cued eyes open / eyes closed run: beeps, markers, calibration and a score
 //
@@ -21,35 +21,42 @@ boolean ssMenusClosed() { return !topNav.configSelector.isVisible && !topNav.lay
 // ======================================= Multitaper Spectrogram =======================================
 
 class W_MTSpectrogram extends Widget {
-    int chan = 0; float fMax = 30; PImage img; float[] range = {-10, 20};
+    int chan = 0; float fMax = 30, span = 20; PImage img; float[] range = {-10, 20, 0};
 
     W_MTSpectrogram(PApplet _parent) {
         super(_parent);
         List<String> ch = new ArrayList<String>(); for (int i = 0; i < nchan; i++) ch.add("Ch " + (i + 1));
         addDropdown("MTSpecChannel", "Channel", ch, 0);
         addDropdown("MTSpecMaxFreq", "Max Freq", Arrays.asList("30 Hz", "45 Hz"), 0);
-        img = createImage(ssEngine.HIST, 180, RGB);
+        addDropdown("MTSpecWindow", "Window", Arrays.asList("2 s", "1 s fast"), 0);
+        addDropdown("MTSpecSpan", "Time", Arrays.asList("20 s", "60 s"), 0);
+        img = createImage(ssEngine.DHIST, 180, RGB);
     }
 
     public void draw() {
         super.draw();
-        ssDrawSpectrogram(img, ssEngine.mtHist[chan], ssEngine.mt.f, fMax, ssEngine.ticks, range, x, y, w, h, "Multitaper, channel " + (chan + 1) + " (2-s windows, 3 tapers)");
+        SSEngine e = ssEngine;
+        ssDrawSpectrogram(img, e.mtHist[chan], e.mtD.f, fMax, e.dTicks, range, round(span * 10), span, x, y, w, h,
+            "Multitaper, channel " + (chan + 1) + " (" + (e.dWin >= 2 ? "2-s windows, 2 Hz" : "1-s windows, 3 Hz") + ", 10 updates/s, " + nf((float) e.mtMs, 0, 1) + " ms each)");
     }
 }
 
-void MTSpecChannel(int n) { w_mtSpectrogram.chan = n; }
-void MTSpecMaxFreq(int n) { w_mtSpectrogram.fMax = n == 0 ? 30 : 45; }
+void MTSpecChannel(int n) { w_mtSpectrogram.chan = n; w_mtSpectrogram.range[2] = 0; }
+void MTSpecMaxFreq(int n) { w_mtSpectrogram.fMax = n == 0 ? 30 : 45; w_mtSpectrogram.range[2] = 0; }
+void MTSpecWindow(int n) { ssEngine.configureDisplay(n == 0 ? 2 : 1); w_mtSpectrogram.range[2] = 0; }
+void MTSpecSpan(int n) { w_mtSpectrogram.span = n == 0 ? 20 : 60; w_mtSpectrogram.range[2] = 0; }
 
 // ======================================= State Space Spectrogram =======================================
 
 class W_StateSpace extends Widget {
     ControlP5 localCP5; Button calButton, scanButton;
-    PImage img; float[] range = {-10, 20}; int calSeconds = 120;
+    PImage img; float[] range = {-10, 20, 0}; int calSeconds = 120; float span = 20;
 
     W_StateSpace(PApplet _parent) {
         super(_parent);
         addDropdown("SSCalLength", "Calibrate", Arrays.asList("1 min", "2 min", "5 min"), 1);
         addDropdown("SSWindowLength", "Window", Arrays.asList("2 s", "1 s"), 0);
+        addDropdown("SSTimeSpan", "Time", Arrays.asList("20 s", "60 s"), 0);
         img = createImage(ssEngine.HIST, 165, RGB);
         localCP5 = new ControlP5(ourApplet); localCP5.setGraphics(ourApplet, 0, 0); localCP5.setAutoDraw(false);
         calButton = createButton(localCP5, "ssCalButton", "Calibrate", x + 6, y + 4, 110, 22, p5, 12, colorNotPressed, OPENBCI_DARKBLUE);
@@ -87,18 +94,18 @@ class W_StateSpace extends Widget {
             text(msg, x + w / 2, y + 40 + (h - 50) / 2);
         } else {
             int strip = 58, sh = h - 46 - strip;
-            ssDrawSpectrogram(img, e.ssHist, m.f, 30, e.ticks, range, x, top + 10, w, sh, "State space model, channel " + (e.used[e.dsp] + 1) + (e.lastBad ? "   (noisy window, holding)" : ""));
-            int ax = x + 46, aw = w - 46 - 64, ay = top + 10 + sh + 2, ah = strip - 18, cols = e.HIST;
+            ssDrawSpectrogram(img, e.ssHist, m.f, 30, e.ticks, range, round(span * 4), span, x, top + 10, w, sh, "State space model, channel " + (e.used[e.dsp] + 1) + ", band " + nf(e.bandLo, 0, 1) + " to " + nf(e.bandHi, 0, 1) + " Hz" + (e.lastBad ? "   (noisy window, holding)" : ""));
+            int ax = x + 46, aw = w - 46 - 64, ay = top + 10 + sh + 2, ah = strip - 18, hl = e.HIST, cols = round(span * 4);
             if (aw > 20) {
                 noStroke();
                 for (int c = 0; c < cols; c++) {
-                    int k = e.ticks - cols + c; if (k < 0) continue; int src = k % cols;
+                    int k = e.ticks - cols + c; if (k < 0) continue; int src = k % hl;
                     if (e.onHist[src]) { fill(57, 128, 204, 60); rect(ax + c * aw / (float) cols, ay, aw / (float) cols + 1, ah); }
                 }
                 noFill(); stroke(OPENBCI_DARKBLUE); rect(ax, ay, aw, ah);
                 stroke(31, 69, 110); strokeWeight(2); noFill(); beginShape();
                 for (int c = 0; c < cols; c++) {
-                    int k = e.ticks - cols + c; if (k < 0) continue; float v = e.pOnHist[k % cols]; if (Float.isNaN(v)) continue;
+                    int k = e.ticks - cols + c; if (k < 0) continue; float v = e.pOnHist[k % hl]; if (Float.isNaN(v)) continue;
                     vertex(ax + (c + .5) * aw / (float) cols, ay + ah - v * ah);
                 }
                 endShape(); strokeWeight(1);
@@ -121,6 +128,7 @@ class W_StateSpace extends Widget {
     }
 }
 
+void SSTimeSpan(int n) { w_stateSpace.span = n == 0 ? 20 : 60; w_stateSpace.range[2] = 0; }
 void SSCalLength(int n) { w_stateSpace.calSeconds = n == 0 ? 60 : n == 1 ? 120 : 300; }
 void SSWindowLength(int n) { ssEngine.win = n == 0 ? 2 : 1; ssEngine.status = "Window set to " + (n == 0 ? "2 s" : "1 s") + ". It applies at the next calibration."; }
 
