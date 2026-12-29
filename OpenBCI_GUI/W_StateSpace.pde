@@ -129,6 +129,7 @@ class W_StateSpace extends Widget {
 }
 
 void SSTimeSpan(int n) { w_stateSpace.span = n == 0 ? 20 : 60; w_stateSpace.range[2] = 0; }
+void EyesProtocol(int n) { if (!eyesRun.running) eyesRun.protocol = n; }
 void SSCalLength(int n) { w_stateSpace.calSeconds = n == 0 ? 60 : n == 1 ? 120 : 300; }
 void SSWindowLength(int n) { ssEngine.win = n == 0 ? 2 : 1; ssEngine.status = "Window set to " + (n == 0 ? "2 s" : "1 s") + ". It applies at the next calibration."; }
 
@@ -236,10 +237,28 @@ class SubjectRecorder {
 // The run itself. Lives outside the widget so it keeps going when the widget is not on screen.
 class EyesRun {
     final int M_CLOSED = 1, M_OPEN = 2, M_START = 3, M_END = 4;      // marker values written into the recording
-    class Phase { String name; int kind; float dur, start; Phase(String n, int k, float d) { name = n; kind = k; dur = d; } }   // kind: 0 ready, 1 closed, 2 open
+    class Phase { String name; int kind; float dur, start; boolean test = false; Phase(String n, int k, float d) { name = n; kind = k; dur = d; } }   // kind: 0 ready, 1 closed, 2 open. test: scored
     ArrayList<Phase> plan = new ArrayList<Phase>();
     boolean running = false, full = false; int idx = -1; long t0; float total = 0;
     String message = "Start the data stream, then start a run.", result = "";
+    // The experiments. Each has a name, a short tag for the folder name, whether it calibrates the model, and the instructions shown before it starts.
+    int protocol = 0; boolean hasCal = false;
+    final String[] protoName = {"Eyes open / closed, standard", "Eyes open / closed, long blocks", "Resting baseline"};
+    final String[] protoTag = {"eyes", "eyes_long", "baseline"};
+    final String[] protoLen = {"8 min 45 s", "10 min 5 s", "4 min 5 s"};
+    final String[][] protoHelp = {
+        { "Plan: 2 min calibration (30 s open, 30 s closed, twice), then 10 rounds of 20 s open and 20 s closed.",
+          "The model is fitted after calibration and scored on the 10 rounds." },
+        { "Plan: 2 min calibration (30 s open, 30 s closed, twice), then 6 rounds of 40 s open and 40 s closed.",
+          "Use this when alpha takes a while to appear after the eyes close." },
+        { "Plan: 2 min eyes open, then 2 min eyes closed. One switch only.",
+          "No model and no scoring. A clean comparison of the two states." } };
+    final String[] protoCommon = {
+        "Before: type the subject name, start the stream, wait for the channel check below to read well.",
+        "Sit still, jaw loose, no talking. Eyes open means looking at one spot at eye level.",
+        "One long low beep: close your eyes. Two short high beeps: open them. Three beeps: finished.",
+        "If anything goes wrong, press Stop and start the run again. A stopped run is marked as stopped." };
+    Phase tst(Phase p) { p.test = true; return p; }
     // scoring, test rounds only
     int lastTick = 0, nTot = 0, nRight = 0, nSwitch = 0, nCaught = 0; float sumDelay = 0; boolean waiting = false; long switchMs;
     double sumC = 0, sumO = 0; int nC = 0, nO = 0;
@@ -250,20 +269,27 @@ class EyesRun {
         if (ssEngine.seen < 5 * ssEngine.fs) { message = "Wait 5 s after starting the stream, then try again."; return; }
         full = _full; plan.clear();
         plan.add(new Phase("Get ready. Eyes open, look at your spot.", 0, 5));
-        if (full) {
+        hasCal = full && protocol != 2;
+        if (full && protocol == 2) {
+            plan.add(tst(new Phase("Eyes open", 2, 120))); plan.add(tst(new Phase("Eyes closed", 1, 120)));
+        } else if (full) {
             // calibration: open, closed, open, closed, 30 s each. Starting open gives a resting baseline first, two blocks of each state
             // keep a slow drift from looking like an eye effect, and 30 s leaves time for alpha that builds slowly after the eyes close.
             for (int i = 1; i <= 2; i++) { plan.add(new Phase("Calibration " + i + " of 2, eyes open", 2, 30)); plan.add(new Phase("Calibration " + i + " of 2, eyes closed", 1, 30)); }
-            for (int i = 1; i <= 10; i++) { plan.add(new Phase("Round " + i + " of 10, eyes open", 2, 20)); plan.add(new Phase("Round " + i + " of 10, eyes closed", 1, 20)); }
+            int nR = protocol == 1 ? 6 : 10, len = protocol == 1 ? 40 : 20;
+            for (int i = 1; i <= nR; i++) { plan.add(tst(new Phase("Round " + i + " of " + nR + ", eyes open", 2, len))); plan.add(tst(new Phase("Round " + i + " of " + nR + ", eyes closed", 1, len))); }
         } else {
             for (int i = 1; i <= 2; i++) { plan.add(new Phase("Practice " + i + " of 2, eyes open", 2, 10)); plan.add(new Phase("Practice " + i + " of 2, eyes closed", 1, 10)); }
         }
         total = 0; for (Phase p : plan) { p.start = total; total += p.dur; }
         nTot = 0; nRight = 0; nSwitch = 0; nCaught = 0; sumDelay = 0; waiting = false; sumC = 0; sumO = 0; nC = 0; nO = 0; result = "";
         if (subjectRec.on) { message = "Stop the free recording first."; return; }
-        if (!subjectRec.start(full ? "eyes" : "eyes_practice")) { message = "Could not create the subject folder."; return; }
+        ssEngine.scan();
+        if (!subjectRec.start(full ? protoTag[protocol] : "practice")) { message = "Could not create the subject folder."; return; }
         idx = -1; t0 = System.currentTimeMillis(); running = true; lastTick = ssEngine.ticks; message = "";
-        event("START", full ? "full run" : "practice"); marker(M_START);
+        event("START", full ? protoName[protocol] : "practice"); event("CHECK", ssEngine.scanText.replace(",", ";"));
+        StringBuilder pl = new StringBuilder(); for (Phase p : plan) pl.append(p.kind == 1 ? "C" : p.kind == 2 ? "O" : "R").append((int) p.dur).append(" ");
+        event("PLAN", pl.toString().trim()); marker(M_START);
     }
 
     void event(String ev, String detail) { subjectRec.event(ev, detail); if (!ev.equals("TICK")) println("EyesRun " + ev + " " + detail); }
@@ -275,7 +301,7 @@ class EyesRun {
 
     float elapsed() { return (System.currentTimeMillis() - t0) / 1000.0; }
     Phase phase() { return idx >= 0 && idx < plan.size() ? plan.get(idx) : null; }
-    boolean inTest() { return full && idx >= 5; }
+    boolean inTest() { Phase p = phase(); return full && p != null && p.test; }
 
     void update() {
         if (!running) return;
@@ -288,7 +314,7 @@ class EyesRun {
             if (p.kind == 1) { ssBeep(new float[] {330}, new float[] {.6}); marker(M_CLOSED); event("CLOSE", p.name); }
             if (p.kind == 2) { ssBeep(new float[] {880, 0, 880}, new float[] {.15, .1, .15}); marker(M_OPEN); event("OPEN", p.name); }
             ssEngine.cue = p.kind == 1;
-            if (full && i == 1) { if (!ssEngine.startCalibration(120, true)) { stop("Calibration could not start. " + ssEngine.status); return; } }
+            if (hasCal && i == 1) { if (!ssEngine.startCalibration(120, true)) { stop("Calibration could not start. " + ssEngine.status); return; } }
             if (inTest()) { nSwitch++; waiting = true; switchMs = System.currentTimeMillis(); }
         }
         if (inTest() && ssEngine.ticks != lastTick) {
@@ -313,14 +339,14 @@ class EyesRun {
                    + ", followed " + nCaught + " of " + nSwitch + " switches" + (nCaught > 0 ? ", average delay " + nf(sumDelay / nCaught, 0, 1) + " s." : ".");
         } else result = "Practice finished.";
         event("END", result.replace("\n", " | ").replace(",", ";"));
-        subjectRec.stop(result);
+        subjectRec.stop((full ? "COMPLETED as planned (" + protoName[protocol] + "). " : "") + result);
         message = "Finished. Saved in\n" + subjectRec.lastSaved;
     }
 
     void stop(String why) {
         if (!running) return;
-        running = false; ssEngine.cue = false; idx = -1; ssEngine.cancelCalibration();
-        event("STOP", why); subjectRec.stop("Stopped early: " + why);
+        float elapsedAtStop = elapsed(); running = false; ssEngine.cue = false; idx = -1; ssEngine.cancelCalibration();
+        event("STOP", why); subjectRec.stop("STOPPED EARLY at " + nf(elapsedAtStop, 0, 0) + " s of " + nf(total, 0, 0) + " s (" + (full ? protoName[protocol] : "practice") + "): " + why);
         message = why + "\nSaved in " + subjectRec.lastSaved;
     }
 }
@@ -337,7 +363,8 @@ class W_EyesExperiment extends Widget {
         subjectTF.setDescription("Who is wearing the headset. Every run is saved in a folder with this name.");
         nextButton = mk("eyesNextSubject", "Next subject", 100, "Steps through the subjects that already have a folder.");
         nextButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed() && !subjectRec.on) { subjectRec.nextSubject(); subjectTF.setText(subjectRec.subject); } } });
-        fullButton = mk("eyesFullButton", "Start full run (8 min 45 s)", 190, "Calibration (30 s open, 30 s closed, twice), then 10 rounds of 20 s open and 20 s closed. Beeps cue every switch.");
+        addDropdown("EyesProtocol", "Experiment", Arrays.asList("Standard", "Long blocks", "Baseline"), 0);
+        fullButton = mk("eyesFullButton", "Start run", 190, "Starts the experiment chosen in the Experiment menu. Its plan is shown in the panel. Beeps cue every switch.");
         fullButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) { commitSubject(); eyesRun.start(true); } } });
         practiceButton = mk("eyesPracticeButton", "Practice (45 s)", 120, "Two short rounds to learn the beeps. Nothing is calibrated or scored.");
         practiceButton.onRelease(new CallbackListener() { public void controlEvent(CallbackEvent e) { if (ssMenusClosed()) { commitSubject(); eyesRun.start(false); } } });
@@ -383,9 +410,20 @@ class W_EyesExperiment extends Widget {
         }
         noStroke(); fill(bg); rect(px, py, pw, ph, 6);
         fill(fg); textAlign(CENTER, CENTER);
-        textFont(h2, 20); text(big, px + pw / 2, py + ph * .22);
-        if (!count.equals("")) { textFont(h1, 32); text(count, px + pw / 2, py + ph * .52); }
-        textFont(p4, 14); text(sub, px + pw / 2, py + ph * (count.equals("") ? .5 : .8));
+        if (r.running || subjectRec.on) {
+            textFont(h2, 20); text(big, px + pw / 2, py + ph * .22);
+            if (!count.equals("")) { textFont(h1, 32); text(count, px + pw / 2, py + ph * .52); }
+            textFont(p4, 14); text(sub, px + pw / 2, py + ph * (count.equals("") ? .5 : .8));
+        } else {
+            // idle: the instructions for the chosen experiment
+            textFont(h2, 16); textAlign(LEFT, TOP);
+            text(r.protoName[r.protocol] + "  (" + r.protoLen[r.protocol] + ")   Subject: " + subjectRec.subject, px + 10, py + 8);
+            textFont(p5, 12); int ly = py + 34, maxY = py + ph - 34;
+            for (String s : r.protoHelp[r.protocol]) { if (ly < maxY) text(s, px + 10, ly); ly += 16; }
+            ly += 4;
+            for (String s : r.protoCommon) { if (ly < maxY) text(s, px + 10, ly); ly += 16; }
+            textFont(p4, 14); textAlign(LEFT, BOTTOM); text(sub.replace("\n", "  "), px + 10, py + ph - 8);
+        }
         if (r.running) { noStroke(); fill(200); rect(px, py + ph + 4, pw, 5); fill(buttonsLightBlue); rect(px, py + ph + 4, pw * constrain(r.elapsed() / r.total, 0, 1), 5); }
         fill(OPENBCI_DARKBLUE); textFont(p5, 12); textAlign(LEFT, TOP);
         int ty = py + ph + 14;

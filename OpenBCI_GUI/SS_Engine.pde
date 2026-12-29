@@ -201,6 +201,15 @@ class SSEngine {
             if (good[c]) ok.append(c + 1).append(" "); else dropped.append(c + 1).append(" (").append(why[c]).append(")  ");
         }
         scanText = "Using channels: " + (ok.length() == 0 ? "none" : ok.toString().trim()) + (dropped.length() == 0 ? "" : "    Dropped: " + dropped.toString().trim());
+        // all channels reading the same thing: the shared ear reference is dominating (seen in two 25 December recordings)
+        ArrayList<Double> cs = new ArrayList<Double>(); int o2 = bufLen - L;
+        for (int a = 0; a < nch; a++) for (int b = a + 1; b < nch; b++) if (good[a] && good[b]) {
+            float[] xa = dataProcessingFilteredBuffer[a], xb = dataProcessingFilteredBuffer[b]; double ma = 0, mb = 0, saa = 0, sbb = 0, sab = 0;
+            for (int i = 0; i < L; i++) { ma += xa[o2 + i]; mb += xb[o2 + i]; } ma /= L; mb /= L;
+            for (int i = 0; i < L; i++) { double u = xa[o2 + i] - ma, v = xb[o2 + i] - mb; saa += u * u; sbb += v * v; sab += u * v; }
+            if (saa > 0 && sbb > 0) cs.add(sab / Math.sqrt(saa * sbb));
+        }
+        if (cs.size() >= 3) { java.util.Collections.sort(cs); if (cs.get(cs.size() / 2) > .95) scanText += "    WARNING: channels look identical, check the ear clips."; }
         println("SSEngine scan: " + scanText);
     }
 

@@ -59,3 +59,7 @@ The Eyes Experiment widget has a Subject box. Type a name, or press "Next subjec
 - `info.txt`: subject, task, length, channels used, model status, result
 
 `Subjects/index.csv` lists every run of every subject, one line each. "Free recording" records with no cues until Stop is pressed. Built and compiled, not yet tried on screen.
+
+## Experiment menu, 29 December 2026
+
+The Eyes Experiment widget has an Experiment menu: Standard (2 min calibration, 10 rounds of 20 s), Long blocks (2 min calibration, 6 rounds of 40 s) and Baseline (2 min open, 2 min closed, no model). While idle the panel shows the plan and the instructions for the chosen experiment. Each run records its plan in `cues.csv` and whether it was COMPLETED as planned or STOPPED EARLY in `info.txt` and `Subjects/index.csv`. The channel scan now warns when all channels read the same signal. Built, not yet tried on screen.
